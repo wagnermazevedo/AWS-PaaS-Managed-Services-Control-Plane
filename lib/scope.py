@@ -8,6 +8,7 @@ de fora do escopo não dá ao módulo o direito de mexer nessa role: a correçã
 precisaria dela vira REFUSED, com o motivo.
 """
 
+from datetime import date
 from typing import Any, Dict, Iterable, Optional
 
 # Modo gravação (lib/mask.py): nomes do laboratório que continuam legíveis na tela.
@@ -30,11 +31,26 @@ def in_scope(tags: Dict[str, str], targets: Dict[str, Any]) -> bool:
     return bool(wanted) and all(tags.get(k) == v for k, v in wanted.items())
 
 
-def exception_of(tags: Dict[str, str], exc_cfg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def exception_of(tags: Dict[str, str], exc_cfg: Dict[str, Any], today: Optional[date] = None) -> Optional[Dict[str, Any]]:
+    """A exceção do recurso, se houver, e o que falta no pacote de tags (`problems`, vazio = exceção válida)."""
     key = exc_cfg.get("tag_key")
     if not key or key not in tags:
         return None
-    return {"justification": tags.get(key), "owner": tags.get(exc_cfg.get("owner_tag_key", "exception-owner"))}
+    out = {"justification": tags.get(key), "owner": tags.get(exc_cfg.get("owner_tag_key", "exception-owner"))}
+    missing = [t for t in exc_cfg.get("required_tags") or [] if not (tags.get(t) or "").strip()]
+    problems = [f"falta a tag {t}" for t in missing]
+    expires_key = exc_cfg.get("expires_tag_key")
+    if expires_key and expires_key not in missing and tags.get(expires_key):
+        out["expires"] = tags[expires_key]
+        try:
+            if date.fromisoformat(tags[expires_key].strip()) < (today or date.today()):
+                problems.append(f"venceu em {tags[expires_key]}")
+        except ValueError:
+            problems.append(f"data inválida em {expires_key} (use AAAA-MM-DD)")
+    if missing:
+        out["missing"] = missing
+    out["problems"] = problems
+    return out
 
 
 def partition(region: str) -> str:

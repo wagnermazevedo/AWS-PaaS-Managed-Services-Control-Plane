@@ -1,0 +1,130 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  AWS PaaS & Managed Services Control Plane - alertas (stack ps-control-plane-alerts).
+  Um tópico SNS e três regras do EventBridge que avisam, na hora, quando alguém mexe nos droides
+  do lab: trust policy e políticas das roles, projetos do CodeBuild e URLs das funções Lambda.
+  Tentativas bloqueadas (AccessDenied) também avisam. Custo: praticamente zero (eventos de
+  serviços da AWS no barramento default não cobram; e-mail do SNS está no nível gratuito).
+  Precisa de um trail do CloudTrail ligado (o da organização, do Control Tower, serve).
+
+Parameters:
+  AlertEmail:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: E-mail que recebe os alertas (vazio = tópico sem assinatura). Nunca aparece no console da stack.
+  ResourcePrefix:
+    Type: String
+    Default: ps-lab-
+
+Conditions:
+  HasEmail: !Not [!Equals [!Ref AlertEmail, ""]]
+
+Resources:
+  # Sem KMS gerenciado (alias/aws/sns): com ele, o EventBridge não consegue publicar no tópico.
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: ps-control-plane-alerts
+      DisplayName: PaaS Control Plane
+      Tags:
+        - {Key: ManagedBy, Value: aws-paas-managed-services-control-plane}
+
+  EmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasEmail
+    Properties:
+      TopicArn: !Ref AlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  # O mesmo remédio do PS.7: o EventBridge só publica aqui se o evento vier DESTA conta.
+  AlertTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref AlertTopic]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: EventBridgeDestaConta
+            Effect: Allow
+            Principal: {Service: events.amazonaws.com}
+            Action: sns:Publish
+            Resource: !Ref AlertTopic
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+
+  # Exercícios 2 e 3: trust policy alterada, política anexada (ou tentativa bloqueada) numa role do lab.
+  # Eventos do IAM chegam ao EventBridge só em us-east-1.
+  IamRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: ps-control-plane-iam-changes
+      Description: Mudancas nas roles do lab (trust e politicas)
+      EventPattern:
+        source: [aws.iam]
+        detail-type: [AWS API Call via CloudTrail]
+        detail:
+          eventName: [UpdateAssumeRolePolicy, AttachRolePolicy, PutRolePolicy]
+          requestParameters:
+            roleName: [{prefix: !Ref ResourcePrefix}]
+      Targets:
+        - Id: sns
+          Arn: !Ref AlertTopic
+          InputTransformer:
+            InputPathsMap: {evento: $.detail.eventName, role: $.detail.requestParameters.roleName,
+                            quem: $.detail.userIdentity.arn, erro: $.detail.errorCode, hora: $.time}
+            InputTemplate: |
+              "[PaaS Control Plane] <evento> na role <role> por <quem> às <hora>. Erro (vazio = a mudança aconteceu): <erro>. Rode o 03_paas_drift.py --check."
+
+  # Exercício 1: projeto do CodeBuild criado ou alterado. O alerta NUNCA leva requestParameters inteiro,
+  # porque ali podem estar os valores das variáveis de ambiente. Só o nome do projeto.
+  CodeBuildRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: ps-control-plane-codebuild-changes
+      Description: Projetos do CodeBuild do lab criados ou alterados
+      EventPattern:
+        source: [aws.codebuild]
+        detail-type: [AWS API Call via CloudTrail]
+        detail:
+          eventName: [CreateProject, UpdateProject]
+          requestParameters:
+            name: [{prefix: !Ref ResourcePrefix}]
+      Targets:
+        - Id: sns
+          Arn: !Ref AlertTopic
+          InputTransformer:
+            InputPathsMap: {evento: $.detail.eventName, projeto: $.detail.requestParameters.name,
+                            quem: $.detail.userIdentity.arn, hora: $.time}
+            InputTemplate: |
+              "[PaaS Control Plane] <evento> no projeto <projeto> por <quem> às <hora>. Confira se entrou segredo em texto puro: rode o 03_paas_drift.py --check."
+
+  # Exercício 5: URL de função criada ou alterada (ou tentativa bloqueada). O nome do evento do Lambda
+  # pode vir com sufixo de versão da API, por isso o prefixo.
+  LambdaRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: ps-control-plane-lambda-url-changes
+      Description: URLs das funcoes do lab criadas ou alteradas
+      EventPattern:
+        source: [aws.lambda]
+        detail-type: [AWS API Call via CloudTrail]
+        detail:
+          eventName: [{prefix: CreateFunctionUrlConfig}, {prefix: UpdateFunctionUrlConfig}]
+          requestParameters:
+            functionName: [{prefix: !Ref ResourcePrefix}]
+      Targets:
+        - Id: sns
+          Arn: !Ref AlertTopic
+          InputTransformer:
+            InputPathsMap: {evento: $.detail.eventName, funcao: $.detail.requestParameters.functionName,
+                            auth: $.detail.requestParameters.authType, quem: $.detail.userIdentity.arn,
+                            erro: $.detail.errorCode, hora: $.time}
+            InputTemplate: |
+              "[PaaS Control Plane] <evento> na função <funcao> (AuthType <auth>) por <quem> às <hora>. Erro (vazio = a mudança aconteceu): <erro>."
+
+Outputs:
+  TopicArn:
+    Value: !Ref AlertTopic

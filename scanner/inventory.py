@@ -12,6 +12,7 @@ Os quatro "droides" do episódio:
   notebook     notebooks do Amazon SageMaker
   rds          instâncias do Amazon RDS
   servicerole  roles do IAM que um serviço da AWS assume (Principal.Service na trust policy)
+  lambda       funções do AWS Lambda (com as URLs delas: o endereço nunca é guardado, só o tipo de autenticação)
 """
 
 import json
@@ -162,9 +163,37 @@ def load_service_role(clients, locator: str, region: str) -> Dict[str, Any]:
     return _role(iam, role)
 
 
+# ---- Lambda ------------------------------------------------------------------------------------
+# A URL da função (https://<id>.lambda-url...) nunca entra no inventário: só o AuthType de cada uma.
+
+def _function(lam, f: Dict[str, Any]) -> Dict[str, Any]:
+    name, arn = f["FunctionName"], f["FunctionArn"]
+    tags = lam.list_tags(Resource=arn).get("Tags", {}) or {}
+    urls = _paginate(lam, "list_function_url_configs", "FunctionUrlConfigs", FunctionName=name)
+    meta = {"Runtime": f.get("Runtime"), "Role": f.get("Role"), "UrlAuthTypes": [u.get("AuthType") for u in urls]}
+    return {"locator": name, "name": name, "meta": meta, "tags": dict(tags)}
+
+
+def list_functions(clients, region: str) -> List[Dict[str, Any]]:
+    lam = clients["lambda"]
+    return [_function(lam, f) for f in _paginate(lam, "list_functions", "Functions")]
+
+
+def load_function(clients, locator: str, region: str) -> Dict[str, Any]:
+    lam = clients["lambda"]
+    try:
+        f = lam.get_function(FunctionName=locator)["Configuration"]
+    except ClientError as err:
+        if _code(err) == "ResourceNotFoundException":
+            raise NotFound(locator)
+        raise
+    return _function(lam, f)
+
+
 KINDS = {
     "codebuild": {"type": "AWS::CodeBuild::Project", "list": list_projects, "load": load_project},
     "notebook": {"type": "AWS::SageMaker::NotebookInstance", "list": list_notebooks, "load": load_notebook},
     "rds": {"type": "AWS::RDS::DBInstance", "list": list_dbs, "load": load_db},
     "servicerole": {"type": "AWS::IAM::Role", "list": list_service_roles, "load": load_service_role},
+    "lambda": {"type": "AWS::Lambda::Function", "list": list_functions, "load": load_function},
 }

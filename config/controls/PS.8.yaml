@@ -1,0 +1,10 @@
+id: PS.8
+title: "Função Lambda sem URL pública sem autenticação (AuthType NONE)"
+decision: MANUAL
+securityhub_id: Lambda.1   # o mais próximo: política de função que deixa o público invocar
+severity: HIGH
+reason: "Trocar a URL para AWS_IAM quebra quem chama sem assinar (um webhook, por exemplo). Confirme com o dono: se a URL aberta é de propósito, vira exceção com o pacote de tags completo; se não é, troque o AuthType para AWS_IAM ou ponha um API Gateway com autenticação na frente"
+runbook: "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html"
+note: "Para impedir que uma URL nasça aberta, veja politicas/scp-lambda-url-somente-iam.json (condição lambda:FunctionUrlAuthType)."
+mitre:
+  - T1190      # Exploit Public-Facing Application

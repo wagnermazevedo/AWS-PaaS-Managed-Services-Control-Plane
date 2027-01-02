@@ -2,7 +2,9 @@ AWSTemplateFormatVersion: "2010-09-09"
 Description: >
   AWS PaaS & Managed Services Control Plane - laboratório INSEGURO de propósito (stack ps-control-plane-lab).
   Use SOMENTE numa conta de testes. Tudo leva a tag ps-lab=true. Custo zero: projeto do CodeBuild
-  parado e role do IAM não cobram. Notebook do SageMaker e RDS ficam de fora (cobram por hora).
+  parado, função Lambda que ninguém chama e role do IAM não cobram. Notebook do SageMaker e RDS ficam
+  de fora (cobram por hora). A URL pública da Holonet NÃO é chamável: sem permissão de invocação
+  pública e com concorrência reservada 0, ela responde 403 ou 429 para qualquer um.
 
 Resources:
   # O teto do lab: mesmo com AdministratorAccess na política, as roles do lab só conseguem escrever
@@ -135,11 +137,153 @@ Resources:
       Tags:
         - {Key: ps-lab, Value: "true"}
         - {Key: Environment, Value: lab}
-        - {Key: ps-exception, Value: "Constroi imagens Docker; migracao para kaniko no proximo trimestre"}
+        - {Key: ps-exception, Value: "Constroi imagens Docker - migracao para kaniko no proximo trimestre"}
         - {Key: exception-owner, Value: platform-team}
+        - {Key: exception-expires, Value: "2027-12-31"}
+
+  # PS.8: a Holonet, uma função com URL AuthType NONE (a porta aberta para a galáxia).
+  # Segura de verdade: não existe AWS::Lambda::Permission para o público e a concorrência reservada é 0.
+  LambdaExecRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: ps-lab-lambda-exec
+      Description: Role das funcoes do lab (sem nenhuma politica)
+      PermissionsBoundary: !Ref LabBoundary
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Tags:
+        - {Key: ps-lab, Value: "true"}
+        - {Key: Environment, Value: lab}
+
+  Holonet:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: ps-lab-holonet
+      Description: Funcao com URL publica sem autenticacao (PS.8). Nao chamavel.
+      Runtime: python3.12
+      Handler: index.handler
+      Role: !GetAtt LambdaExecRole.Arn
+      ReservedConcurrentExecutions: 0
+      Code:
+        ZipFile: |
+          def handler(event, context):
+              return {"statusCode": 200, "body": "beep boop"}
+      Tags:
+        - {Key: ps-lab, Value: "true"}
+        - {Key: Environment, Value: lab}
+
+  HolonetUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !GetAtt Holonet.Arn
+      AuthType: NONE
+
+  # O droide-rato: função sem URL. É nela que o ps-lab-deployer tenta abrir uma porta no exercício 5.
+  MouseDroid:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: ps-lab-mouse-droid
+      Description: Funcao sem URL (alvo do exercicio 5)
+      Runtime: python3.12
+      Handler: index.handler
+      Role: !GetAtt LambdaExecRole.Arn
+      ReservedConcurrentExecutions: 0
+      Code:
+        ZipFile: |
+          def handler(event, context):
+              return {"statusCode": 200, "body": "squeak"}
+      Tags:
+        - {Key: ps-lab, Value: "true"}
+        - {Key: Environment, Value: lab}
+
+  # Exercícios 3 e 5: a identidade de deploy do lab. Ela PODE anexar políticas às roles do lab e mexer nas
+  # URLs das funções do lab, mas tem a política de guarda ps-lab-guardrail, com as mesmas instruções das
+  # SCPs de politicas/. É assim que a gente vê a SCP funcionar numa conta-membro, sem tocar na management.
+  DeployerBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: ps-lab-deployer-boundary
+      Description: Teto da role de deploy do lab (so as roles e funcoes do lab)
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: LabRolesOnly
+            Effect: Allow
+            Action: ["iam:AttachRolePolicy", "iam:DetachRolePolicy"]
+            Resource:
+              - !GetAtt R2D2Role.Arn
+              - !GetAtt C3POServiceRole.Arn
+          - Sid: LabFunctionUrlsOnly
+            Effect: Allow
+            Action: ["lambda:CreateFunctionUrlConfig", "lambda:UpdateFunctionUrlConfig", "lambda:DeleteFunctionUrlConfig",
+                     "lambda:GetFunctionUrlConfig"]
+            Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:ps-lab-*"
+
+  Guardrail:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: ps-lab-guardrail
+      Description: Mesmas instrucoes das SCPs de politicas/ (exercicios 3 e 5)
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: NenhumDroideNasceComAChaveMestra
+            Effect: Deny
+            Action: iam:AttachRolePolicy
+            Resource:
+              - "arn:aws:iam::*:role/service-role/*"
+              - "arn:aws:iam::*:role/ps-lab-*"
+            Condition:
+              ArnEquals:
+                iam:PolicyARN: "arn:aws:iam::aws:policy/AdministratorAccess"
+          - Sid: NenhumaPortaAbertaParaAGalaxia
+            Effect: Deny
+            Action: ["lambda:CreateFunctionUrlConfig", "lambda:UpdateFunctionUrlConfig"]
+            Resource: "*"
+            Condition:
+              StringNotEquals:
+                lambda:FunctionUrlAuthType: AWS_IAM
+
+  DeployerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: ps-lab-deployer
+      Description: Identidade de deploy do lab, com a politica de guarda (exercicios 3 e 5)
+      PermissionsBoundary: !Ref DeployerBoundary
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Ref Guardrail
+      Policies:
+        - PolicyName: ps-lab-deployer-access
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ["iam:AttachRolePolicy", "iam:DetachRolePolicy"]
+                Resource:
+                  - !GetAtt R2D2Role.Arn
+                  - !GetAtt C3POServiceRole.Arn
+              - Effect: Allow
+                Action: ["lambda:CreateFunctionUrlConfig", "lambda:UpdateFunctionUrlConfig", "lambda:DeleteFunctionUrlConfig",
+                         "lambda:GetFunctionUrlConfig"]
+                Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:ps-lab-*"
+      Tags:
+        - {Key: ps-lab, Value: "true"}
+        - {Key: Environment, Value: lab}
 
 Outputs:
   Projects:
     Value: "ps-lab-droid-factory, ps-lab-bb8, ps-lab-k2so"
   Roles:
-    Value: "ps-lab-r2d2, ps-lab-c3po"
+    Value: "ps-lab-r2d2, ps-lab-c3po, ps-lab-lambda-exec, ps-lab-deployer"
+  Functions:
+    Value: "ps-lab-holonet (URL NONE), ps-lab-mouse-droid (sem URL)"

@@ -9,6 +9,7 @@
 | PS.5 | Está exposto? | rds | `PubliclyAccessible` | `false` | AUTO | `rds_disable_public` | RDS.2 |
 | PS.6 | Com qual role roda? | servicerole | `AdministratorAccess`, ou Allow `*` em `*` sem condição, em política gerenciada pelo cliente ou inline | Nenhuma | MANUAL | runbook | — |
 | PS.7 | Com qual role roda? | servicerole | Statement que deixa um serviço da lista `services` assumir a role | Com `aws:SourceAccount`, `aws:SourceArn`, `aws:SourceOrgID` ou `aws:SourceOrgPaths` | AUTO | `role_trust_source_account` | — |
+| PS.8 | Está exposto? | lambda | Alguma URL da função com `AuthType NONE` | Sem URL, ou só URLs `AWS_IAM` | MANUAL | — (SCP em `politicas/`) | Lambda.1 |
 
 ## Motivos (`verified_state.reason`)
 
@@ -21,6 +22,7 @@
 | PS.5 | `OK`, `PUBLIC_DB` |
 | PS.6 | `OK`, `SERVICE_ROLE_ADMIN` (com as políticas em `adminVia`; `reportOnly` nas roles do Control Tower) |
 | PS.7 | `OK`, `CONFUSED_DEPUTY_RISK` (com os statements em `gaps`), `SERVICE_NOT_LISTED` (NOT_APPLICABLE) |
+| PS.8 | `OK`, `NO_FUNCTION_URL`, `PUBLIC_FUNCTION_URL` (o endereço da URL nunca é guardado, só os `authTypes`) |
 
 ## Desfazendo uma correção à mão
 

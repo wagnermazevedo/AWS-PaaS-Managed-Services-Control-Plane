@@ -73,6 +73,7 @@ No episódio anterior, a gente fechou a rede. Mas, lá dentro, os serviços gere
 - O que é **confused deputy**: um serviço da AWS que pode ser usado por outra conta para agir com a sua role, e por que `aws:SourceAccount` na trust policy resolve.
 - Tirar segredo de variável de ambiente do CodeBuild e mandar para o **Parameter Store** (SecureString), sem nunca mostrar o valor.
 - Por que modo privilegiado e notebook com root são decisões com dono, e não ajustes automáticos.
+- Detectar e depois **impedir ou avisar**: drift com alerta por e-mail, SCPs prontas e exceção que só vale com o pacote de tags completo (os cinco [exercícios](docs/exercicios.md)).
 
 ### A história em três perguntas
 
@@ -80,7 +81,7 @@ No episódio anterior, a gente fechou a rede. Mas, lá dentro, os serviços gere
 |---|---|---|
 | **Com qual role o droide roda?** | Service role com admin, e trust policy que aceita o serviço vindo de qualquer conta | PS.6 (o R2-D2) e PS.7 (o droide de protocolo que obedece qualquer um) |
 | **O que ele carrega no bolso?** | Build privilegiado, senha em texto puro na variável de ambiente, build sem log | PS.1, PS.2 e PS.3 (a fábrica de droides) |
-| **Ele está exposto?** | Notebook com root e internet direta, banco com endereço público | PS.4 (o holocron) e PS.5 (os arquivos Jedi) |
+| **Ele está exposto?** | Notebook com root e internet direta, banco com endereço público, função Lambda com URL aberta | PS.4 (o holocron), PS.5 (os arquivos Jedi) e PS.8 (a Holonet) |
 
 ### Os controles deste episódio
 
@@ -93,8 +94,9 @@ No episódio anterior, a gente fechou a rede. Mas, lá dentro, os serviços gere
 | PS.5 | Banco do RDS com acesso público | AUTO | `PubliclyAccessible=false`, aplicado na hora / RDS.2 |
 | PS.6 | Service role com `AdministratorAccess` ou Allow `*` em `*` | MANUAL | Runbook: política mínima a partir do último acesso por serviço |
 | PS.7 | Trust policy que deixa um serviço assumir a role sem `aws:SourceAccount` ou `aws:SourceArn` | AUTO | Acrescenta `aws:SourceAccount = <esta conta>` (a trust anterior fica em `changes`) |
+| PS.8 | Função Lambda com URL `AuthType NONE` (sem autenticação) | MANUAL | Runbook: `AWS_IAM` ou exceção com o pacote de tags; para impedir, a SCP de `politicas/` / Lambda.1 |
 
-**Por que PS.1, PS.4 e PS.6 são MANUAL?** Desligar o modo privilegiado quebra quem constrói imagem Docker. Mudar root ou internet do notebook exige pará-lo. E tirar o admin de uma service role pode parar o pipeline inteiro. O módulo mostra, com o motivo, e você decide com o dono.
+**Por que PS.1, PS.4, PS.6 e PS.8 são MANUAL?** Desligar o modo privilegiado quebra quem constrói imagem Docker. Mudar root ou internet do notebook exige pará-lo. Tirar o admin de uma service role pode parar o pipeline inteiro. E trocar a URL para `AWS_IAM` quebra quem chama sem assinar, como um webhook. O módulo mostra, com o motivo, e você decide com o dono.
 
 **Confused deputy em uma frase.** Quando a trust policy diz só "o CodeBuild pode assumir", ela não diz o CodeBuild **de quem**. Com `aws:SourceAccount` igual à sua conta, só um projeto seu consegue usar a role. Para serviços como EC2 e Lambda, que não agem em nome de outras contas, o PS.7 fica `NOT_APPLICABLE` (a lista está em `config/controls/PS.7.yaml`).
 
@@ -108,7 +110,7 @@ No episódio anterior, a gente fechou a rede. Mas, lá dentro, os serviços gere
 
 **As travas de segurança do próprio módulo:**
 - **Escopo por tag.** Por padrão, só recursos com `ps-lab=true`. A service role entra pelas tags **dela**: um projeto do lab que usa uma role de fora do escopo não dá ao módulo o direito de mexer nessa role, e o PS.2 e o PS.3 viram `REFUSED` antes de alterar qualquer coisa.
-- **Exceção com dono.** `ps-exception` (o motivo) e `exception-owner` (o responsável) viram `EXCEPTION`. Sem dono, `MANUAL`.
+- **Exceção com o pacote de tags.** `ps-exception` (o motivo), `exception-owner` (o responsável) e `exception-expires` (AAAA-MM-DD, a validade) viram `EXCEPTION`. Faltou tag, data inválida ou vencida: `MANUAL`, e o `03_paas_drift.py --check --notify` avisa.
 - **Tags conferidas ao vivo** entre o plan e o apply. Mudou? `REFUSED`.
 - **Segredo nunca na tela.** Nem no scan, nem no plano, nem no resultado do apply: só o nome da variável e do parâmetro.
 - **Parâmetro com dono.** Se `/ps-control-plane/<projeto>/<VARIAVEL>` já existir sem a tag `ManagedBy=aws-paas-managed-services-control-plane`, o PS.2 recusa.
@@ -143,6 +145,9 @@ Digite `LAB` para confirmar. O 99 sobe a stack `ps-control-plane-lab` (`lab_inse
 | Projeto `ps-lab-k2so` | Privilegiado, com `ps-exception` e `exception-owner=platform-team` (constrói imagem Docker) | EXCEPTION |
 | Role `ps-lab-r2d2` | Service role do CodeBuild com `AdministratorAccess` e trust sem `aws:SourceAccount` | PS.6 e PS.7 |
 | Role `ps-lab-c3po` | Nenhum: política mínima e trust com `aws:SourceAccount`. É a role dos projetos | — |
+| Função `ps-lab-holonet` | URL sem autenticação (`AuthType NONE`). Não é chamável: sem permissão pública e com concorrência reservada 0 | PS.8 |
+| Função `ps-lab-mouse-droid` | Nenhum: sem URL. É o alvo do exercício 5 | — |
+| Role `ps-lab-deployer` | A identidade de deploy do lab, com a política de guarda `ps-lab-guardrail` (as mesmas instruções das SCPs de `politicas/`) | Exercícios 3 e 5 |
 
 Para o lab não virar risco de verdade, as duas roles nascem com o boundary `ps-lab-boundary`, o "restraining bolt" do lab: mesmo com AdministratorAccess na política (é o que o PS.6 enxerga), elas só conseguem escrever log de build e ler os parâmetros do módulo. A senha do lab é falsa (`lab-not-a-real-password`).
 
@@ -164,7 +169,22 @@ No apply: a `DB_PASSWORD` da fábrica de droides vai para o Parameter Store e a 
 
 CodeBuild → `ps-lab-droid-factory` → **Edit** → **Environment**: a `DB_PASSWORD` agora é do tipo **Parameter**. E no Systems Manager → **Parameter Store**, o `/ps-control-plane/ps-lab-droid-factory/DB_PASSWORD` como SecureString. Não clique em **Show** durante a gravação.
 
-**5. A evidência e o desmonte**
+**5. Os exercícios: detectar, e depois impedir ou avisar**
+
+Tire a foto do estado aprovado logo depois do apply, e siga os cinco exercícios em [docs/exercicios.md](docs/exercicios.md):
+
+```bash
+cd ~
+python3 ~/AWS-PaaS-Managed-Services-Control-Plane/scripts/03_paas_drift.py --region us-east-1 --baseline
+python3 ~/AWS-PaaS-Managed-Services-Control-Plane/scripts/03_paas_drift.py --region us-east-1 --check --notify
+```
+
+- `03_paas_drift.py`: `--baseline` grava a foto; `--check` compara e mostra `DRIFT`, `NOVO`, `EXCECAO` e `CORRIGIDO`; `--notify` manda o resumo para o tópico SNS `ps-control-plane-alerts`. Não altera nada: quem corrige é o ciclo scan, plan e remediate.
+- `04_paas_alerts.py deploy --email-file ~/alerta-email.txt`: sobe o tópico e três regras do EventBridge que avisam na hora quando alguém mexe nas roles, nos projetos ou nas URLs do lab (inclusive tentativas bloqueadas). Precisa de um trail do CloudTrail ligado. O e-mail fica num arquivo, fora da tela.
+- `98_paas_exercises.py`: o colega apressado. `senha`, `trust`, `try-admin` e `try-url` cometem, no lab, os erros de cada exercício.
+- `politicas/`: as SCPs prontas para a sua organização (aplicadas pela conta management).
+
+**6. A evidência e o desmonte**
 
 ```bash
 cd ~
@@ -172,7 +192,7 @@ cat "$(ls -td ~/AWS-PaaS-Managed-Services-Control-Plane/outputs/2*/ | head -1)su
 python3 ~/AWS-PaaS-Managed-Services-Control-Plane/scripts/99_paas_lab_setup.py --region us-east-1 --destroy
 ```
 
-O `--destroy` tira a política inline do módulo das roles do lab (antes da stack, senão o CloudFormation não consegue apagar a role), apaga a stack, e apaga os parâmetros `/ps-control-plane/…` e os grupos `/aws/codebuild/ps-lab-…` que o remediate criou, só os com a tag `ManagedBy`.
+O `--destroy` apaga a stack de alertas, tira a política inline do módulo das roles do lab (e qualquer política que um exercício tenha deixado anexada ao `ps-lab-c3po`; antes da stack, senão o CloudFormation não consegue apagar a role), apaga a stack, e apaga os parâmetros `/ps-control-plane/…` e os grupos `/aws/codebuild/ps-lab-…` que o remediate criou, só os com a tag `ManagedBy`.
 
 ### Rodando com o orquestrador do template
 
@@ -184,7 +204,7 @@ bash ~/AWS-PaaS-Managed-Services-Control-Plane/test-control-plane.sh AWS-PaaS-Ma
 ### Quer adicionar um controle novo?
 
 1. **Declare o controle** em `config/controls/PS.N.yaml` (`id`, `title`, `decision`, e `action`/`params` se for AUTO). Só com o arquivo, o scan já avisa `ERROR NO_CHECK`.
-2. **Ensine o scanner:** um `check_...` em `scanner/checks.py`, registrado em `CHECKS` com o tipo (`codebuild`, `notebook`, `rds` ou `servicerole`), e uma linha em `EXPECTED`. Serviço novo? `list_` e `load_` em `scanner/inventory.py` e o nome no `SERVICES` do `lib/aws.py`.
+2. **Ensine o scanner:** um `check_...` em `scanner/checks.py`, registrado em `CHECKS` com o tipo (`codebuild`, `notebook`, `rds`, `servicerole` ou `lambda`), e uma linha em `EXPECTED`. Serviço novo? `list_` e `load_` em `scanner/inventory.py` e o nome no `SERVICES` do `lib/aws.py`.
 3. **Escreva a correção** em `remediate/<acao>.py` (respeitando o dry-run) e registre no `REGISTRY`. Precisa dar permissão à service role? Use o `remediate/_role_access.py`.
 4. **Laboratório:** o recurso com o problema e a tag `ps-lab` no `lab_insecure/paas-lab.yaml`. Se cobrar por hora, deixe só nos testes.
 5. **Testes:** o cenário no `tests/fakes.py` e um teste no `tests/test_control_plane.py`.
@@ -199,13 +219,16 @@ Ligado por padrão. No terminal, no `summary.md` e nos CSVs, o número da conta,
 
 ### Permissões necessárias
 
-- **Scan:** `codebuild:ListProjects`, `codebuild:BatchGetProjects`, `sagemaker:ListNotebookInstances`, `sagemaker:DescribeNotebookInstance`, `sagemaker:ListTags`, `rds:DescribeDBInstances`, `iam:ListRoles`, `iam:GetRole`, `iam:ListRoleTags`, `iam:ListAttachedRolePolicies`, `iam:ListRolePolicies`, `iam:GetRolePolicy`, `iam:GetPolicy`, `iam:GetPolicyVersion` e `sts:GetCallerIdentity`.
+- **Scan:** `lambda:ListFunctions`, `lambda:ListTags`, `lambda:ListFunctionUrlConfigs`, `codebuild:ListProjects`, `codebuild:BatchGetProjects`, `sagemaker:ListNotebookInstances`, `sagemaker:DescribeNotebookInstance`, `sagemaker:ListTags`, `rds:DescribeDBInstances`, `iam:ListRoles`, `iam:GetRole`, `iam:ListRoleTags`, `iam:ListAttachedRolePolicies`, `iam:ListRolePolicies`, `iam:GetRolePolicy`, `iam:GetPolicy`, `iam:GetPolicyVersion` e `sts:GetCallerIdentity`.
 - **Apply:** `codebuild:UpdateProject`, `ssm:PutParameter`, `ssm:AddTagsToResource`, `ssm:ListTagsForResource`, `logs:CreateLogGroup`, `logs:TagResource`, `logs:PutRetentionPolicy`, `iam:PutRolePolicy`, `iam:UpdateAssumeRolePolicy` e `rds:ModifyDBInstance`.
-- **Laboratório:** `cloudformation:*` na stack do lab, a criação e a exclusão dos recursos dela (roles, policy e projetos), `iam:DeleteRolePolicy`, `ssm:GetParametersByPath`, `ssm:DeleteParameters`, `logs:DescribeLogGroups`, `logs:ListTagsForResource` e `logs:DeleteLogGroup`.
+- **Drift e alertas:** as do scan, `sns:Publish` no tópico `ps-control-plane-alerts`, e para o `04`: `cloudformation:*` na stack de alertas, `sns:*` e `events:*` nos recursos dela e `cloudtrail:DescribeTrails`.
+- **Exercícios (98):** `codebuild:UpdateProject`, `iam:UpdateAssumeRolePolicy` e `sts:AssumeRole` na `ps-lab-deployer`.
+- **Laboratório:** `cloudformation:*` na stack do lab, a criação e a exclusão dos recursos dela (roles, policies, projetos e funções Lambda), `iam:ListAttachedRolePolicies`, `iam:DetachRolePolicy`, `iam:DeleteRolePolicy`, `ssm:GetParametersByPath`, `ssm:DeleteParameters`, `logs:DescribeLogGroups`, `logs:ListTagsForResource` e `logs:DeleteLogGroup`.
 
 ### Quanto custa
 
-- **Laboratório:** zero. Projeto do CodeBuild parado, role e policy do IAM não cobram.
+- **Laboratório:** zero. Projeto do CodeBuild parado, função Lambda que ninguém chama, role e policy do IAM não cobram.
+- **Alertas:** praticamente zero. Eventos de serviços da AWS no EventBridge não cobram, e os primeiros mil e-mails do SNS por mês são gratuitos.
 - **Parameter Store:** parâmetro Standard é gratuito; a SecureString usa a chave `aws/ssm`, sem custo de chave.
 - **CloudWatch Logs:** só se um build rodar (o lab nunca roda). Retenção de 90 dias por padrão.
 - **SageMaker e RDS:** o módulo só lê. Se você criar um notebook ou um banco para testar o PS.4 e o PS.5, eles cobram por hora: apague no mesmo dia.
@@ -217,7 +240,7 @@ cd ~
 python3 -m unittest discover -s ~/AWS-PaaS-Managed-Services-Control-Plane/tests -v
 ```
 
-Os testes rodam numa conta simulada, sem AWS, validando cada chamada contra o modelo oficial do botocore. Eles cobrem o scan sem escrita, a produção e as roles da AWS fora do escopo, as decisões do plano, o dry-run sem escrita, o apply com rescan em PASS e segunda rodada sem nada a fazer, **o valor do segredo que nunca aparece em nenhum arquivo nem na tela**, a role de fora do escopo nunca alterada, o parâmetro de outro dono, a access key com nome inocente, as roles do Control Tower só reportadas, a tag tirada depois do plano, o plano de outra conta, a lista de serviços do PS.7, o setup, o `--list` e o `--destroy` do laboratório e o modo gravação. O PS.4 (o holocron) e o PS.5 (os arquivos Jedi) só existem aqui.
+Os testes rodam numa conta simulada, sem AWS, validando cada chamada contra o modelo oficial do botocore. Eles cobrem o scan sem escrita, a produção e as roles da AWS fora do escopo, as decisões do plano, o dry-run sem escrita, o apply com rescan em PASS e segunda rodada sem nada a fazer, **o valor do segredo que nunca aparece em nenhum arquivo nem na tela**, a role de fora do escopo nunca alterada, o parâmetro de outro dono, a access key com nome inocente, as roles do Control Tower só reportadas, a tag tirada depois do plano, o plano de outra conta, a lista de serviços do PS.7, o PS.8 sem guardar o endereço da URL, o pacote de tags da exceção, o drift com alerta de cada exercício (sem valor de segredo na mensagem), a guarda do lab igual às SCPs de `politicas/`, o e-mail que nunca aparece na tela, o setup, o `--list` e o `--destroy` do laboratório e o modo gravação. O PS.4 (o holocron) e o PS.5 (os arquivos Jedi) só existem aqui.
 
 ### Onde fica cada coisa
 
@@ -228,22 +251,35 @@ AWS-PaaS-Managed-Services-Control-Plane/
 │   ├── 00_paas_scan.py                 # Olha
 │   ├── 01_paas_plan.py                 # Decide
 │   ├── 02_paas_remediate.py            # Age
+│   ├── 03_paas_drift.py                # Foto do estado aprovado e alerta de drift
+│   ├── 04_paas_alerts.py               # Tópico SNS e regras do EventBridge (o alarme da nave)
+│   ├── 98_paas_exercises.py            # O colega apressado: os erros dos exercícios
 │   └── 99_paas_lab_setup.py            # Monta, lista (--list) e desmonta o laboratório
 ├── config/
 │   ├── paas_map.yaml                   # O cérebro: escopo, exceções e include
-│   └── controls/PS.1.yaml … PS.7.yaml  # Um arquivo por controle
-├── scanner/                            # inventory.py (só leitura) e checks.py (PS.1 a PS.7)
+│   └── controls/PS.1.yaml … PS.8.yaml  # Um arquivo por controle
+├── scanner/                            # inventory.py (só leitura) e checks.py (PS.1 a PS.8)
 ├── remediate/                          # engine.py, _role_access.py e uma correção pequena por ação
 ├── lab_insecure/paas-lab.yaml          # CloudFormation da fábrica de droides
+├── alerts/paas-alerts.yaml             # CloudFormation dos alertas
+├── politicas/                          # SCPs prontas (exercícios 3 e 5)
 ├── lib/                                # Clientes AWS, saídas, escopo, leitor do mapa e mask.py
 ├── tests/                              # Testes offline
 ├── outputs/                            # Saídas de cada execução
-└── docs/                               # Arquitetura, controles, topologia e o desafio PS.8
+└── docs/                               # Arquitetura, controles, topologia, exercícios e como o PS.8 foi escrito
 ```
 
-### Desafio da semana
+### Exercícios
 
-Escreva o **PS.8: função Lambda com URL pública sem autenticação** (`AuthType: NONE`), o droide com a porta de serviço aberta para a galáxia. O passo a passo está em [docs/desafio-ps8.md](docs/desafio-ps8.md). Mande um pull request, e no final, `--destroy`.
+Cinco exercícios, cada um com as duas metades do trabalho: detectar, e depois impedir ou avisar. O passo a passo, com todos os comandos, está em [docs/exercicios.md](docs/exercicios.md).
+
+1. **O droide que não fala português:** `SENHA_DO_BANCO` em texto puro passa batido até você ensinar `*SENHA*` ao PS.2. Alerta na hora e no drift.
+2. **O droide trocou de chefe:** alguém tira o `aws:SourceAccount` da trust do R2-D2. O drift avisa, e o ciclo põe de volta.
+3. **Nenhum droide nasce com a chave mestra:** uma SCP impede anexar `AdministratorAccess` a service role.
+4. **Licença para modo privilegiado:** exceção só vale com o pacote de tags completo. Faltou, alerta.
+5. **A porta aberta para a galáxia:** o PS.8 acha a URL sem autenticação, e uma SCP impede que a próxima nasça assim.
+
+Quer escrever um controle novo? [docs/desafio-ps8.md](docs/desafio-ps8.md) mostra como o PS.8 foi escrito. Mande um pull request, e no final, `--destroy`.
 
 ### Próximo episódio
 
@@ -270,10 +306,11 @@ In the previous episode we closed the network. But inside it, AWS managed servic
 | PS.5 | Publicly accessible RDS instance | AUTO | `PubliclyAccessible=false`, applied immediately / RDS.2 |
 | PS.6 | Service role with `AdministratorAccess` or Allow `*` on `*` | MANUAL | Runbook |
 | PS.7 | Trust policy letting a service assume the role without `aws:SourceAccount` / `aws:SourceArn` (confused deputy) | AUTO | Adds `aws:SourceAccount = <this account>` |
+| PS.8 | Lambda function URL with `AuthType NONE` (no authentication) | MANUAL | Runbook; to prevent it, the SCP in `politicas/` / Lambda.1 |
 
 ### Safety rails
 
-Tag-based scope (`ps-lab=true`; a service role is judged by its own tags, so a lab project using an out-of-scope role gets `REFUSED`), exceptions with an owner, live re-check of tags, **secret values never leave the account** (only variable and parameter names are written anywhere), parameters reused only when they carry the `ManagedBy` tag, least-privilege grants in a module-only inline policy, and Control Tower / Organizations / StackSets roles are report-only. **Nothing is ever deleted;** every change records its previous state.
+Tag-based scope (`ps-lab=true`; a service role is judged by its own tags, so a lab project using an out-of-scope role gets `REFUSED`), exceptions that only count with the full tag package (`exception-owner` and a future `exception-expires`), live re-check of tags, **secret values never leave the account** (only variable and parameter names are written anywhere), parameters reused only when they carry the `ManagedBy` tag, least-privilege grants in a module-only inline policy, and Control Tower / Organizations / StackSets roles are report-only. **Nothing is ever deleted;** every change records its previous state.
 
 ### Quick start (AWS CloudShell, test account)
 
@@ -289,8 +326,22 @@ python3 ~/AWS-PaaS-Managed-Services-Control-Plane/scripts/02_paas_remediate.py -
 python3 ~/AWS-PaaS-Managed-Services-Control-Plane/scripts/99_paas_lab_setup.py --region us-east-1 --destroy
 ```
 
-The lab is free (idle CodeBuild projects and IAM roles). PS.4 and PS.5 are covered by the offline tests only, since notebooks and databases bill by the hour. Recording mode is on by default (`--no-mask` or `SCP_MASK=0` to turn it off). Tests: `python3 -m unittest discover -s ~/AWS-PaaS-Managed-Services-Control-Plane/tests -v`.
+The lab is free (idle CodeBuild projects, Lambda functions nobody calls, IAM roles). The lab's public function URL is not callable (no public invoke permission, reserved concurrency 0). PS.4 and PS.5 are covered by the offline tests only, since notebooks and databases bill by the hour. Recording mode is on by default (`--no-mask` or `SCP_MASK=0` to turn it off). Tests: `python3 -m unittest discover -s ~/AWS-PaaS-Managed-Services-Control-Plane/tests -v`.
 
-### Weekly challenge
+### Exercises: detect, then prevent or alert
 
-Write **PS.8: Lambda function URL with `AuthType: NONE`**. See [docs/desafio-ps8.md](docs/desafio-ps8.md).
+```bash
+cd ~
+python3 ~/AWS-PaaS-Managed-Services-Control-Plane/scripts/03_paas_drift.py --region us-east-1 --baseline
+python3 ~/AWS-PaaS-Managed-Services-Control-Plane/scripts/04_paas_alerts.py --region us-east-1 deploy --email-file ~/alerta-email.txt
+python3 ~/AWS-PaaS-Managed-Services-Control-Plane/scripts/98_paas_exercises.py --region us-east-1 trust
+python3 ~/AWS-PaaS-Managed-Services-Control-Plane/scripts/03_paas_drift.py --region us-east-1 --check --notify
+```
+
+1. **A secret in Portuguese:** `SENHA_DO_BANCO` slips past PS.2 until you add `*SENHA*` to its patterns (`98 ... senha`).
+2. **Trust drift:** someone removes `aws:SourceAccount` from the R2-D2 trust (`98 ... trust`); drift alerts, the scan/plan/remediate cycle puts it back.
+3. **No admin on service roles:** `politicas/scp-sem-admin-em-service-role.json`; in the member account, `98 ... try-admin` assumes `ps-lab-deployer` (same statements as a guardrail policy) and gets an explicit deny.
+4. **Exception tag package:** an exception only counts with `exception-owner` and a future `exception-expires`; otherwise MANUAL and an alert.
+5. **Open door to the galaxy:** PS.8 finds the function URL with `AuthType NONE`; `politicas/scp-lambda-url-somente-iam.json` (`lambda:FunctionUrlAuthType`) blocks new ones (`98 ... try-url`).
+
+`04_paas_alerts.py` creates an SNS topic and three EventBridge rules (needs an active CloudTrail trail; the e-mail is read from a file, never typed on screen). `--destroy` removes the alerts stack too. Full walkthrough (Portuguese): [docs/exercicios.md](docs/exercicios.md).
