@@ -1,4 +1,4 @@
-"""Avaliação dos controles de PaaS e serviços gerenciados (PS.1 a PS.7).
+"""Avaliação dos controles de PaaS e serviços gerenciados (PS.1 a PS.8).
 
 Cada verificador recebe (clients, resource, ctx) e devolve (status, verified_state).
 Os mesmos verificadores são usados pelo scan e pelo remediate, que confere o
@@ -7,12 +7,13 @@ estado ao vivo antes e depois de cada mudança.
 As três perguntas do episódio ("estes não são os droides que você procura"):
   Com qual role o serviço roda, e ela é maior do que precisa?   PS.6 (admin) e PS.7 (confused deputy)
   O que o droide carrega no bolso?                              PS.1 (modo privilegiado), PS.2 (segredo em texto) e PS.3 (sem logs)
-  O serviço está exposto?                                       PS.4 (notebook com root e internet) e PS.5 (RDS público)
+  O serviço está exposto?                                       PS.4 (notebook com root e internet), PS.5 (RDS público)
+                                                                e PS.8 (Lambda com URL pública sem autenticação)
 
 Regra de ouro: nenhum valor de variável de ambiente vai para o scan, o plan ou a tela. Só o nome.
 
 Controle novo? Escreva o verificador aqui e registre em CHECKS com o tipo de
-recurso (codebuild, notebook, rds ou servicerole).
+recurso (codebuild, notebook, rds, servicerole ou lambda).
 """
 
 import fnmatch
@@ -217,6 +218,18 @@ def check_confused_deputy(clients, res: Dict[str, Any], ctx: Dict[str, Any]) -> 
     return (FAIL if gaps else PASS), state
 
 
+# ---- PS.8 · Lambda com URL pública sem autenticação -------------------------------------------------------
+
+def check_function_url(clients, res: Dict[str, Any], ctx: Dict[str, Any]) -> Result:
+    """PS.8: a porta aberta para a galáxia. Com AuthType NONE, qualquer um com o endereço chama a função,
+    que roda com a role dela. Às vezes é de propósito (um webhook); quase sempre, é esquecimento."""
+    auth = res["meta"].get("UrlAuthTypes") or []
+    public = "NONE" in auth
+    state = {"urls": len(auth), "authTypes": auth}
+    state["reason"] = "PUBLIC_FUNCTION_URL" if public else ("OK" if auth else "NO_FUNCTION_URL")
+    return (FAIL if public else PASS), state
+
+
 CHECKS = {
     "PS.1": ("codebuild", check_privileged),
     "PS.2": ("codebuild", check_plaintext_secret),
@@ -225,6 +238,7 @@ CHECKS = {
     "PS.5": ("rds", check_rds_public),
     "PS.6": ("servicerole", check_service_role_admin),
     "PS.7": ("servicerole", check_confused_deputy),
+    "PS.8": ("lambda", check_function_url),
 }
 
 
@@ -237,6 +251,7 @@ EXPECTED = {
     "PS.5": "PubliclyAccessible=false",
     "PS.6": "service role com política de menor privilégio, sem Allow * em *",
     "PS.7": "trust policy com aws:SourceAccount igual à própria conta",
+    "PS.8": "URL da função com AuthType AWS_IAM (ou sem URL)",
 }
 
 

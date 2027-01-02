@@ -22,10 +22,14 @@ targets:
 
 # Um recurso com esta tag não é corrigido, mas também não é ignorado: vira
 # EXCEPTION no plano, com justificativa (valor da tag) e dono (tag de dono).
-# Exceção sem dono volta para MANUAL.
+# Pacote de tags: a exceção só vale com TODAS as tags de required_tags, e com a
+# data de validade (AAAA-MM-DD) ainda no futuro. Faltou tag, data inválida ou
+# vencida: volta para MANUAL, e o 03_paas_drift.py --check avisa.
 exception:
   tag_key: ps-exception
   owner_tag_key: exception-owner
+  required_tags: [exception-owner, exception-expires]
+  expires_tag_key: exception-expires
 
 # Um arquivo por controle em config/controls/. Para adicionar um controle,
 # crie config/controls/PS.N.yaml; o scan e o plan leem todos automaticamente.

@@ -41,11 +41,13 @@ def decide(item: Dict[str, Any], controls: Dict[str, Any], exc_cfg: Dict[str, An
 
     exception = item.get("exception")
     if exception:
-        if exception.get("owner"):
-            return ("EXCEPTION",
-                    f"Tag {exc_cfg.get('tag_key')}: {exception.get('justification')} (dono: {exception['owner']})",
-                    "none", {})
-        return "MANUAL", "Exceção sem dono não vale: adicione a tag " + exc_cfg.get("owner_tag_key", "exception-owner"), "manual", {}
+        if not exception.get("owner"):
+            return "MANUAL", "Exceção sem dono não vale: adicione a tag " + exc_cfg.get("owner_tag_key", "exception-owner"), "manual", {}
+        if exception.get("problems"):
+            return "MANUAL", "Exceção incompleta (pacote de tags): " + "; ".join(exception["problems"]), "manual", {}
+        return ("EXCEPTION",
+                f"Tag {exc_cfg.get('tag_key')}: {exception.get('justification')} (dono: {exception['owner']}, "
+                f"vale até {exception.get('expires') or 'sem data'})", "none", {})
 
     state = item.get("verified_state") or {}
     if state.get("reportOnly"):

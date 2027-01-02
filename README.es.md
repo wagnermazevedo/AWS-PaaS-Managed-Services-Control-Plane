@@ -57,6 +57,7 @@ El mismo comando sirve para la primera vez y para actualizar después. El `--ff-
 | PS.5 | Base de datos RDS con acceso público | AUTO | `PubliclyAccessible=false`, aplicado al instante |
 | PS.6 | Service role con `AdministratorAccess` o Allow `*` en `*` | MANUAL | Runbook: política mínima a partir del último acceso por servicio |
 | PS.7 | Trust policy que deja que un servicio asuma la role sin `aws:SourceAccount` ni `aws:SourceArn` | AUTO | Agrega `aws:SourceAccount = <esta cuenta>` |
+| PS.8 | Función Lambda con URL `AuthType NONE` (sin autenticación) | MANUAL | Runbook: `AWS_IAM` o excepción con el paquete de etiquetas; para impedirlo, la SCP de `politicas/` |
 
 **Confused deputy en una frase.** Cuando la trust policy dice solo "CodeBuild puede asumir", no dice el CodeBuild **de quién**. Con `aws:SourceAccount` igual a tu cuenta, solo un proyecto tuyo puede usar la role.
 
@@ -98,6 +99,9 @@ Escribe `LAB` para confirmar. El 99 crea el stack `ps-control-plane-lab` (`lab_i
 | Proyecto `ps-lab-k2so` | Privilegiado, con `ps-exception` y `exception-owner=platform-team` | EXCEPTION |
 | Role `ps-lab-r2d2` | Service role con `AdministratorAccess` y trust sin `aws:SourceAccount` | PS.6 y PS.7 |
 | Role `ps-lab-c3po` | Ninguno: política mínima y trust con `aws:SourceAccount` | — |
+| Función `ps-lab-holonet` | URL sin autenticación (`AuthType NONE`). No se puede invocar: sin permiso público y con concurrencia reservada 0 | PS.8 |
+| Función `ps-lab-mouse-droid` | Ninguno: sin URL. Es el objetivo del ejercicio 5 | — |
+| Role `ps-lab-deployer` | La identidad de despliegue del lab, con la política de guarda `ps-lab-guardrail` (las mismas instrucciones de las SCP de `politicas/`) | Ejercicios 3 y 5 |
 
 Las dos roles nacen con el boundary `ps-lab-boundary`, para que el lab no sea un riesgo real, y la contraseña del lab es falsa. PS.4 y PS.5 quedan fuera del lab (SageMaker y RDS cobran por hora) y se cubren en las pruebas offline. Para solo ver el estado, usa `--list`.
 
@@ -117,7 +121,25 @@ En el apply: la `DB_PASSWORD` de la fábrica de droides va a Parameter Store y l
 
 CodeBuild → `ps-lab-droid-factory` → **Edit** → **Environment**: la `DB_PASSWORD` ahora es de tipo **Parameter**. En Systems Manager → **Parameter Store**, el `/ps-control-plane/ps-lab-droid-factory/DB_PASSWORD` como SecureString. No hagas clic en **Show** durante la grabación.
 
-**5. La evidencia y el desmontaje**
+**5. Los ejercicios: detectar, y después impedir o avisar**
+
+Toma la foto del estado aprobado justo después del apply:
+
+```bash
+cd ~
+echo 'tu@ejemplo.com' > ~/alerta-email.txt
+python3 ~/AWS-PaaS-Managed-Services-Control-Plane/scripts/04_paas_alerts.py --region us-east-1 deploy --email-file ~/alerta-email.txt
+python3 ~/AWS-PaaS-Managed-Services-Control-Plane/scripts/03_paas_drift.py --region us-east-1 --baseline
+python3 ~/AWS-PaaS-Managed-Services-Control-Plane/scripts/98_paas_exercises.py --region us-east-1 trust
+python3 ~/AWS-PaaS-Managed-Services-Control-Plane/scripts/03_paas_drift.py --region us-east-1 --check --notify
+```
+
+- `03_paas_drift.py`: `--baseline` guarda la foto; `--check` compara y muestra `DRIFT`, `NOVO` (nuevo), `EXCECAO` (excepción) y `CORRIGIDO` (corregido); `--notify` envía el resumen al tópico SNS `ps-control-plane-alerts`. No modifica nada: quien corrige es el ciclo scan, plan y remediate.
+- `04_paas_alerts.py`: crea el tópico y tres reglas de EventBridge que avisan al instante cuando alguien cambia las roles, los proyectos o las URL del lab (también los intentos bloqueados). Necesita un trail de CloudTrail activo. El correo se lee de un archivo y nunca aparece en pantalla.
+- `98_paas_exercises.py`: el compañero apurado. `senha`, `trust`, `try-admin` y `try-url` cometen en el lab los errores de cada ejercicio.
+- `politicas/`: las SCP listas para tu organización (se aplican desde la cuenta management).
+
+**6. La evidencia y el desmontaje**
 
 ```bash
 cd ~
@@ -125,7 +147,7 @@ cat "$(ls -td ~/AWS-PaaS-Managed-Services-Control-Plane/outputs/2*/ | head -1)su
 python3 ~/AWS-PaaS-Managed-Services-Control-Plane/scripts/99_paas_lab_setup.py --region us-east-1 --destroy
 ```
 
-El `--destroy` quita la política inline del módulo de las roles del lab, borra el stack y borra los parámetros `/ps-control-plane/…` y los grupos de log que creó el remediate, solo los que tienen la etiqueta `ManagedBy`.
+El `--destroy` borra el stack de alertas, quita la política inline del módulo de las roles del lab (y cualquier política que un ejercicio haya dejado adjunta a `ps-lab-c3po`), borra el stack y borra los parámetros `/ps-control-plane/…` y los grupos de log que creó el remediate, solo los que tienen la etiqueta `ManagedBy`.
 
 ### Con el orquestador del template
 
@@ -140,7 +162,8 @@ Viene **activado por defecto**: en la terminal, en el `summary.md` y en los CSV,
 
 ### Cuánto cuesta
 
-- **Laboratorio:** cero. Un proyecto de CodeBuild detenido, roles y políticas de IAM no cobran.
+- **Laboratorio:** cero. Un proyecto de CodeBuild detenido, funciones Lambda que nadie invoca, roles y políticas de IAM no cobran.
+- **Alertas:** prácticamente cero. Los eventos de servicios de AWS en EventBridge no cobran y los primeros mil correos de SNS al mes son gratuitos.
 - **Parameter Store:** el parámetro Standard es gratuito.
 - **SageMaker y RDS:** el módulo solo lee. Si creas un notebook o una base de datos para probar PS.4 y PS.5, cobran por hora: bórralos el mismo día.
 
@@ -153,6 +176,14 @@ python3 -m unittest discover -s ~/AWS-PaaS-Managed-Services-Control-Plane/tests 
 
 Las pruebas se ejecutan en una cuenta simulada, sin AWS, y validan cada llamada contra el modelo oficial de la API de botocore.
 
-### Desafío de la semana
+### Ejercicios
 
-¡Escribe el **PS.8: función Lambda con URL pública sin autenticación** (`AuthType: NONE`)! El paso a paso está en [docs/desafio-ps8.md](docs/desafio-ps8.md) (en portugués). Envía un pull request y, al final, `--destroy`.
+Cinco ejercicios, cada uno con las dos mitades del trabajo: detectar, y después impedir o avisar. El paso a paso, con todos los comandos, está en [docs/exercicios.md](docs/exercicios.md) (en portugués).
+
+1. **El droide que no habla portugués:** `SENHA_DO_BANCO` en texto plano pasa desapercibida hasta que le enseñas `*SENHA*` al PS.2. Alerta al instante y en el drift.
+2. **El droide cambió de jefe:** alguien quita el `aws:SourceAccount` de la trust de R2-D2. El drift avisa y el ciclo lo vuelve a poner.
+3. **Ningún droide nace con la llave maestra:** una SCP impide adjuntar `AdministratorAccess` a una service role.
+4. **Licencia para modo privilegiado:** la excepción solo vale con el paquete de etiquetas completo (`exception-owner` y `exception-expires` en el futuro). Si falta, alerta.
+5. **La puerta abierta a la galaxia:** el PS.8 encuentra la URL sin autenticación, y una SCP impide que la próxima nazca así.
+
+¿Quieres escribir un control nuevo? [docs/desafio-ps8.md](docs/desafio-ps8.md) muestra cómo se escribió el PS.8. Envía un pull request y, al final, `--destroy`.

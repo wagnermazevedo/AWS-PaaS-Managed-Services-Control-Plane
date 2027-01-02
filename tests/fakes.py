@@ -1,4 +1,4 @@
-"""Conta AWS em memória para testes offline: CodeBuild, SageMaker, RDS, IAM, SSM, CloudWatch Logs e STS.
+"""Conta AWS em memória para testes offline: CodeBuild, SageMaker, RDS, IAM, SSM, CloudWatch Logs, STS, Lambda e SNS.
 
 Cada chamada é validada contra o modelo oficial do botocore (nome da operação,
 parâmetros obrigatórios e tipos), então um parâmetro errado no código quebra
@@ -25,9 +25,11 @@ _REAL = {}
 LAB = {"ps-lab": "true", "Environment": "lab"}
 FACTORY, BB8, K2SO, PROD_PROJECT = "ps-lab-droid-factory", "ps-lab-bb8", "ps-lab-k2so", "prod-release"
 R2D2, C3PO, PROD_ROLE, CT_ROLE, LAMBDA_ROLE = "ps-lab-r2d2", "ps-lab-c3po", "prod-codebuild-role", "AWSControlTowerExecution", "ps-lab-lambda-exec"
+LAMBDA_ROLE_NAME = LAMBDA_ROLE
 NOTEBOOK, PROD_NOTEBOOK = "ps-lab-holocron", "prod-research"
 DB, PROD_DB = "ps-lab-archives", "prod-orders"
 SECRET_VALUE = "lab-not-a-real-password"
+HOLONET, MOUSE, PROD_FN = "ps-lab-holonet", "ps-lab-mouse-droid", "prod-webhook"
 ADMIN = "arn:aws:iam::aws:policy/AdministratorAccess"
 
 
@@ -207,6 +209,17 @@ class FakeIAM(FakeService):
         return {"PolicyVersion": {"Document": json.dumps(self.world.policies[kw["PolicyArn"]]), "VersionId": kw["VersionId"],
                                   "IsDefaultVersion": True}}
 
+    def attach_role_policy(self, **kw):
+        # A "política de guarda" do lab (e a SCP de politicas/): ninguém anexa admin numa role ps-lab-*.
+        if self.world.guardrail and kw["PolicyArn"].endswith(":aws:policy/AdministratorAccess"):
+            raise _err("AccessDenied", "... with an explicit deny in an identity-based policy")
+        self._role(kw["RoleName"])["attached"].append(kw["PolicyArn"])
+        return {}
+
+    def detach_role_policy(self, **kw):
+        self._role(kw["RoleName"])["attached"].remove(kw["PolicyArn"])
+        return {}
+
     def update_assume_role_policy(self, **kw):
         self._role(kw["RoleName"])["trust"] = json.loads(kw["PolicyDocument"])
         return {}
@@ -271,6 +284,55 @@ class FakeSTS(FakeService):
         return {"Account": ACCOUNT, "Arn": f"arn:aws:iam::{ACCOUNT}:user/someone", "UserId": "AIDAEXAMPLE"}
 
 
+class FakeLambda(FakeService):
+    service = "lambda"
+
+    def _fn(self, name):
+        if name not in self.world.functions:
+            raise _err("ResourceNotFoundException", name)
+        return self.world.functions[name]
+
+    def list_functions(self, **kw):
+        return {"Functions": [{"FunctionName": n, "FunctionArn": f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:{n}",
+                               "Runtime": "python3.12", "Role": _role_arn(LAMBDA_ROLE_NAME)} for n in self.world.functions]}
+
+    def get_function(self, **kw):
+        self._fn(kw["FunctionName"])
+        return {"Configuration": {"FunctionName": kw["FunctionName"], "Runtime": "python3.12", "Role": _role_arn(LAMBDA_ROLE_NAME),
+                                  "FunctionArn": f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:{kw['FunctionName']}"}}
+
+    def list_tags(self, **kw):
+        return {"Tags": dict(self._fn(kw["Resource"].rsplit(":", 1)[-1])["tags"])}
+
+    def list_function_url_configs(self, **kw):
+        return {"FunctionUrlConfigs": [{"FunctionUrl": f"https://abc{i}.lambda-url.{REGION}.on.aws/", "AuthType": a,
+                                        "FunctionArn": "x", "CreationTime": "t", "LastModifiedTime": "t"}
+                                       for i, a in enumerate(self._fn(kw["FunctionName"])["urls"])]}
+
+    def create_function_url_config(self, **kw):
+        fn = self._fn(kw["FunctionName"])
+        if self.world.guardrail and kw["AuthType"] != "AWS_IAM":
+            raise _err("AccessDeniedException", "... with an explicit deny in an identity-based policy")
+        if fn["urls"]:
+            raise _err("ResourceConflictException")
+        fn["urls"].append(kw["AuthType"])
+        return {"FunctionUrl": "https://x", "FunctionArn": "x", "AuthType": kw["AuthType"], "CreationTime": "t"}
+
+    def delete_function_url_config(self, **kw):
+        self._fn(kw["FunctionName"])["urls"].clear()
+        return {}
+
+
+class FakeSNS(FakeService):
+    service = "sns"
+
+    def publish(self, **kw):
+        if not self.world.topic:
+            raise _err("NotFound", "Topic does not exist")
+        self.world.published.append(kw)
+        return {"MessageId": "m-1"}
+
+
 def _project(name, role, tags, privileged=False, variables=None, logs=None):
     p = {"name": name, "arn": f"arn:aws:codebuild:{REGION}:{ACCOUNT}:project/{name}", "serviceRole": _role_arn(role),
          "source": {"type": "NO_SOURCE", "buildspec": "version: 0.2"}, "artifacts": {"type": "NO_ARTIFACTS"},
@@ -303,7 +365,8 @@ class World:
                               variables=[{"name": "DB_PASSWORD", "value": SECRET_VALUE, "type": "PLAINTEXT"},
                                          {"name": "APP_ENV", "value": "lab", "type": "PLAINTEXT"}]),
             BB8: _project(BB8, R2D2, LAB),
-            K2SO: _project(K2SO, C3PO, {**LAB, "ps-exception": "Constroi imagens Docker", "exception-owner": "platform-team"},
+            K2SO: _project(K2SO, C3PO, {**LAB, "ps-exception": "Constroi imagens Docker", "exception-owner": "platform-team",
+                                        "exception-expires": "2099-12-31"},
                            privileged=True),
             PROD_PROJECT: _project(PROD_PROJECT, PROD_ROLE, {}, privileged=True, logs=no_logs,
                                    variables=[{"name": "GITHUB_TOKEN", "value": "prod-secret", "type": "PLAINTEXT"}]),
@@ -335,13 +398,21 @@ class World:
         }
         self.parameters = {}
         self.log_groups = {}
+        self.functions = {
+            HOLONET: {"tags": LAB, "urls": ["NONE"]},
+            MOUSE: {"tags": LAB, "urls": []},
+            PROD_FN: {"tags": {}, "urls": ["NONE"]},   # webhook de produção: fora do escopo
+        }
+        self.guardrail = False   # True = chamadas feitas "vestindo" a ps-lab-deployer
+        self.topic = True
+        self.published = []
 
     def snapshot(self):
-        return copy.deepcopy((self.projects, self.roles, self.notebooks, self.dbs, self.parameters, self.log_groups))
+        return copy.deepcopy((self.projects, self.roles, self.notebooks, self.dbs, self.parameters, self.log_groups, self.functions))
 
     def writes(self):
         return [(s, n, p) for s, n, p in self.calls if n.startswith(WRITE_PREFIXES)]
 
     def client(self, sess, service):
         return {"codebuild": FakeCodeBuild, "sagemaker": FakeSageMaker, "rds": FakeRDS, "iam": FakeIAM, "ssm": FakeSSM,
-                "logs": FakeLogs, "sts": FakeSTS}[service](self)
+                "logs": FakeLogs, "sts": FakeSTS, "lambda": FakeLambda, "sns": FakeSNS}[service](self)

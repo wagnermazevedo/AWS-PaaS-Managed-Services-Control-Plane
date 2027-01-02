@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""[00] SCAN: avalia os controles de PaaS e serviços gerenciados (PS.1 a PS.7). Somente leitura.
+"""[00] SCAN: avalia os controles de PaaS e serviços gerenciados (PS.1 a PS.8). Somente leitura.
 
 Só entram os recursos do escopo (por padrão, os que têm a tag ps-lab=true): projetos do CodeBuild,
-notebooks do SageMaker, bancos do RDS e as service roles (roles que um serviço da AWS assume).
+notebooks do SageMaker, bancos do RDS, funções Lambda e as service roles (roles que um serviço da AWS assume).
 
 Saída (pasta nova por execução, nunca sobrescrita):
   <output-dir>/<timestamp>/paas_scan_export.yaml  -> entrada do plan
@@ -26,7 +26,7 @@ from scanner.checks import evaluate
 
 CSV_FIELDS = ["id", "control", "status", "severity", "resource_type", "resource_id", "resource_name",
               "reason", "exception_owner", "detail"]
-KIND_LABELS = {'codebuild': 'projeto(s) do CodeBuild', 'notebook': 'notebook(s) do SageMaker', 'rds': 'banco(s) do RDS', 'servicerole': 'service role(s)'}
+KIND_LABELS = {'codebuild': 'projeto(s) do CodeBuild', 'notebook': 'notebook(s) do SageMaker', 'rds': 'banco(s) do RDS', 'servicerole': 'service role(s)', 'lambda': 'função(ões) Lambda'}
 
 
 def flatten(item):

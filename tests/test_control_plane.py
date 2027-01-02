@@ -284,7 +284,7 @@ class MapAndCommands(unittest.TestCase):
     def test_repo_map_loads_every_control_file(self):
         from lib.rules import load_rules
         doc = load_rules(RULES)
-        self.assertEqual(sorted(doc["controls"]), [f"PS.{n}" for n in range(1, 8)])
+        self.assertEqual(sorted(doc["controls"]), [f"PS.{n}" for n in range(1, 9)])
         self.assertEqual(doc["targets"], {"mode": "tagged", "tag": {"ps-lab": "true"}})
         from remediate import REGISTRY
         for cid, rule in doc["controls"].items():
@@ -294,10 +294,10 @@ class MapAndCommands(unittest.TestCase):
     def test_new_control_without_check_is_reported(self):
         tmp = tempfile.mkdtemp()
         rules = rules_with(tmp)
-        write_yaml(os.path.join(tmp, "config", "controls", "PS.8.yaml"),
-                   {"id": "PS.8", "title": "Pipeline sem aprovação manual", "decision": "MANUAL", "reason": "desafio"})
+        write_yaml(os.path.join(tmp, "config", "controls", "PS.9.yaml"),
+                   {"id": "PS.9", "title": "Pipeline sem aprovação manual", "decision": "MANUAL", "reason": "desafio"})
         _, scan = Runner(World(), rules=rules).scan()
-        self.assertEqual(one(scan["spec"]["items"], "PS.8")["verified_state"]["reason"], "NO_CHECK")
+        self.assertEqual(one(scan["spec"]["items"], "PS.9")["verified_state"]["reason"], "NO_CHECK")
 
     def test_plan_without_input_uses_latest_scan(self):
         runner = Runner(World())

@@ -7,7 +7,7 @@
                             ▼
  00_paas_scan.py ── CodeBuild, SageMaker, RDS e IAM (só leitura; nenhum valor de variável é gravado)
                ├──► scanner/inventory.py  (projetos, notebooks, bancos e service roles; separa o escopo)
-               └──► scanner/checks.py     (PS.1 a PS.7)
+               └──► scanner/checks.py     (PS.1 a PS.8)
                             │
             outputs/<data-hora>/paas_scan_export.yaml
                             │
@@ -37,3 +37,10 @@
 - **Lab sem custo e sem risco.** Só IAM e CodeBuild parado. As roles têm um boundary que só deixa escrever log de build e ler os parâmetros do módulo. Notebook e RDS ficam nos testes offline.
 - **Nada é apagado.** Nenhuma ação apaga projeto, notebook, banco ou role. Toda mudança guarda o antes.
 - **Ligação com os outros episódios.** Ep. 4: o Parameter Store usa a chave `aws/ssm` do KMS. Ep. 5: PS.6 é o ID.3 para quem não é gente. Ep. 6: segredo em variável de ambiente é uma credencial esperando para vazar. Ep. 7: banco sem IP público é acessado pela VPC, com Session Manager. Ep. 9: o log de build que o PS.3 liga é evidência.
+
+## Detectar, e depois impedir ou avisar (exercícios)
+
+- **Drift:** `scripts/03_paas_drift.py --baseline` guarda a foto do estado aprovado (`outputs/drift_baseline.yaml`); `--check` compara e mostra `DRIFT`, `NOVO`, `EXCECAO` e `CORRIGIDO`; `--notify` publica no tópico SNS `ps-control-plane-alerts`. Não altera nada: quem corrige é o ciclo scan, plan e remediate.
+- **Alertas na hora:** `scripts/04_paas_alerts.py` sobe `alerts/paas-alerts.yaml` (stack `ps-control-plane-alerts`): o tópico SNS (sem KMS gerenciado, senão o EventBridge não publica; política com `aws:SourceAccount`) e três regras do EventBridge para as chamadas de API do CloudTrail nas roles, projetos e URLs `ps-lab-*`. Precisa de um trail ligado. A mensagem leva só nomes: nunca o `requestParameters` inteiro.
+- **Prevenção:** `politicas/` tem as SCPs prontas. No lab, a role `ps-lab-deployer` carrega a `ps-lab-guardrail`, com as mesmas instruções (um teste confere), e o `scripts/98_paas_exercises.py` tenta o que a SCP impediria.
+- **Pacote de tags:** a exceção só vale com `exception-owner` e `exception-expires` (data futura).

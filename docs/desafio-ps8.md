@@ -1,4 +1,6 @@
-# Desafio da semana: PS.8, função Lambda com URL pública sem autenticação
+# Como o PS.8 foi escrito: função Lambda com URL pública sem autenticação
+
+> O PS.8 já vem pronto no repositório: ele é a base do exercício 5 ([exercicios.md](exercicios.md)). Este é o passo a passo de como ele foi escrito, para você escrever o próximo controle (um PS.9) do mesmo jeito.
 
 **O problema.** Uma function URL com `AuthType: NONE` é um droide com a porta de serviço aberta para a galáxia inteira: qualquer um com o endereço chama a função, que roda com a role dela. Às vezes é de propósito (um webhook). Quase sempre, é esquecimento.
 

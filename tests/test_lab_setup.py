@@ -64,7 +64,14 @@ class LabSetup(unittest.TestCase):
                 self.assertIn({"Key": "ps-lab", "Value": "true"}, props["Tags"], name)
             if res["Type"] == "AWS::IAM::Role":
                 self.assertIn("PermissionsBoundary", props, name)   # o "admin" do lab não consegue nada de admin
-        self.assertEqual(types, {"AWS::IAM::ManagedPolicy", "AWS::IAM::Role", "AWS::CodeBuild::Project"})   # nada que cobre por hora
+        # nada que cobre por hora (função Lambda parada não cobra)
+        self.assertEqual(types, {"AWS::IAM::ManagedPolicy", "AWS::IAM::Role", "AWS::CodeBuild::Project",
+                                 "AWS::Lambda::Function", "AWS::Lambda::Url"})
+        # A URL pública do lab não é chamável: nenhuma permissão de invocação e concorrência 0.
+        self.assertNotIn("AWS::Lambda::Permission", types)
+        for name, res in tpl["Resources"].items():
+            if res["Type"] == "AWS::Lambda::Function":
+                self.assertEqual(res["Properties"]["ReservedConcurrentExecutions"], 0, name)
 
     def test_create_uses_named_iam_capability(self):
         lab = Lab(World())
